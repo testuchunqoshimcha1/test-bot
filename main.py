@@ -1,48 +1,92 @@
 import asyncio
 import logging
 import os
-from aiohttp import web
-from aiogram import Bot, Dispatcher, types
+from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart
+from aiogram.types import Message, FSInputFile
+from moviepy import VideoFileClip
 
-# Tokenni server muhitidan (Environment Variables) olamiz
-BOT_TOKEN = os.getenv("BOT_TOKEN")
+# @BotFather dan olingan tokenni shu yerga qo'ying
+BOT_TOKEN = "9013138938:AAHMcYvlXhe-ZKNEYeaeOqpdDk3oPyINegg"
 
+logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
-# /start buyrug'iga javob
+
 @dp.message(CommandStart())
-async def cmd_start(message: types.Message):
-    await message.answer(f"Salom, {message.from_user.full_name}! Bot Render serverida muvaffaqiyatli ishlayapti!")
+async def cmd_start(message: Message):
+    await message.answer(
+        "Salom! Menga oddiy video yuboring, men uni dumaloq video (video note) qilib qaytaraman.\n"
+        "⚠️ Video davomiyligi 60 soniyadan oshmasligi kerak."
+    )
 
-# Oddiy xabarlarni qaytarish (Exo)
-@dp.message()
-async def echo_handler(message: types.Message):
-    if message.text:
-        await message.answer(f"Siz yozdingiz: {message.text}")
 
-# Render serveri "uyg'oq" ekanligini tekshirishi uchun kichik veb-sahifa
-async def handle(request):
-    return web.Response(text="Bot ishlayapti!")
+@dp.message(F.video)
+async def convert_to_video_note(message: Message):
+    video = message.video
 
-async def start_web_server():
-    app = web.Application()
-    app.router.add_get('/', handle)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    # Render avtomatik ravishda PORT o'zgaruvchisini beradi
-    port = int(os.environ.get("PORT", 8080))
-    site = web.TCPSite(runner, "0.0.0.0", port)
-    await site.start()
+    # Telegram talabi: video note 1 daqiqadan (60 soniyadan) uzun bo'lmasligi kerak
+    if video.duration > 60:
+        await message.answer("❌ Video 60 soniyadan uzun! Iltimos, qisqaroq video yuboring.")
+        return
+
+    status_msg = await message.answer("⏳ Video qayta ishlanmoqda, biroz kuting...")
+
+    input_path = f"in_{video.file_unique_id}.mp4"
+    output_path = f"out_{video.file_unique_id}.mp4"
+
+    try:
+        # 1. Videoni serverga yuklab olish
+        file = await bot.get_file(video.file_id)
+        await bot.download_file(file.file_path, input_path)
+
+        # 2. Videoni kvadrat (1:1) formatga keltirish
+        clip = VideoFileClip(input_path)
+        w, h = clip.size
+        min_side = min(w, h)
+
+        # Markazdan kvadrat qilib kesish (crop)
+        cropped_clip = clip.cropped(
+            x_center=w / 2,
+            y_center=h / 2,
+            width=min_side,
+            height=min_side
+        )
+
+        # Telegram uchun optimal o'lcham (480x480) ga keltirish
+        final_clip = cropped_clip.resized((480, 480))
+
+        # Yangi fayl sifatida saqlash
+        final_clip.write_videofile(
+            output_path,
+            codec="libx264",
+            audio_codec="aac",
+            logger=None  # Terminalda ortiqcha yozuvlar chiqmasligi uchun
+        )
+
+        clip.close()
+        final_clip.close()
+
+        # 3. Dumaloq video (video note) qilib yuborish
+        video_note = FSInputFile(output_path)
+        await message.answer_video_note(video_note=video_note)
+        await status_msg.delete()
+
+    except Exception as e:
+        await status_msg.edit_text(f"❌ Xatolik yuz berdi: {e}")
+
+    finally:
+        # Vaqtinchalik fayllarni o'chirib tashlash
+        if os.path.exists(input_path):
+            os.remove(input_path)
+        if os.path.exists(output_path):
+            os.remove(output_path)
+
 
 async def main():
-    logging.basicConfig(level=logging.INFO)
-    # Veb-serverni fon rejimida ishga tushiramiz
-    await start_web_server()
-    # Botni ishga tushiramiz
-    await bot.delete_webhook(drop_pending_updates=True)
     await dp.start_polling(bot)
+
 
 if __name__ == "__main__":
     asyncio.run(main())
